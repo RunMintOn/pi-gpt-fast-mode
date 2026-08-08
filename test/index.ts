@@ -7,6 +7,7 @@ import fastModeExtension, {
   DEFAULT_SHORTCUT,
   FAST_SERVICE_TIER,
   KEYBINDING_FIELD,
+  STATUS_ID,
   RESERVED_SHORTCUTS,
   SUPPORTED_MODELS,
   TARGET_MODEL,
@@ -46,13 +47,23 @@ function createMockPi() {
 
 function createCtx(model = { provider: TARGET_PROVIDER, id: TARGET_MODEL }) {
   const notifications: Array<{ message: string; level: string }> = [];
+  const statuses: Array<{ id: string; value?: string }> = [];
 
   return {
     model,
     notifications,
+    statuses,
     ui: {
+      theme: {
+        fg(color: "dim" | "warning", text: string) {
+          return `<${color}>${text}</${color}>`;
+        },
+      },
       notify(message: string, level = "info") {
         notifications.push({ message, level });
+      },
+      setStatus(id: string, value?: string) {
+        statuses.push({ id, value });
       },
     },
   };
@@ -123,6 +134,60 @@ test("resolves Pi config file paths from env, XDG, then default", () => {
   expect(resolveSettingsPath({ env: {}, home: "/home/test", exists: () => false })).toBe(
     "/home/test/.pi/agent/settings.json",
   );
+});
+
+test("syncs the themed footer status across model state", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    const envDir = join(tempDir, "agent");
+    mkdirSync(envDir, { recursive: true });
+    writeFileSync(join(envDir, "settings.json"), JSON.stringify({ [CONFIG_FIELD]: { enabled: false } }), "utf8");
+    process.env.PI_CODING_AGENT_DIR = envDir;
+    delete process.env.XDG_CONFIG_HOME;
+
+    const pi = createMockPi();
+    fastModeExtension(pi as unknown as Parameters<typeof fastModeExtension>[0]);
+
+    const ctx = createCtx();
+    const sessionStart = pi.handlers.get("session_start")!;
+    const modelSelect = pi.handlers.get("model_select")!;
+    const sessionShutdown = pi.handlers.get("session_shutdown")!;
+    const payloadHook = pi.handlers.get("before_provider_request")!;
+    const command = pi.commands.get("fast")!;
+
+    sessionStart({}, ctx);
+    expect(ctx.statuses.at(-1)).toEqual({ id: STATUS_ID, value: undefined });
+
+    await command.handler("", ctx);
+    expect(ctx.statuses.at(-1)).toEqual({
+      id: STATUS_ID,
+      value: "<dim>[</dim><warning>fast</warning><dim>]</dim>",
+    });
+
+    ctx.model = { provider: "anthropic", id: "claude-opus-4-8" };
+    modelSelect({}, ctx);
+    expect(ctx.statuses.at(-1)).toEqual({
+      id: STATUS_ID,
+      value: "<dim>[</dim><warning>fast(unsupported)</warning><dim>]</dim>",
+    });
+    expect(payloadHook({ payload: { model: "claude-opus-4-8" } }, ctx)).toBeUndefined();
+
+    ctx.model = { provider: TARGET_PROVIDER, id: TARGET_MODEL };
+    modelSelect({}, ctx);
+    expect(ctx.statuses.at(-1)).toEqual({
+      id: STATUS_ID,
+      value: "<dim>[</dim><warning>fast</warning><dim>]</dim>",
+    });
+
+    await command.handler("", ctx);
+    expect(ctx.statuses.at(-1)).toEqual({ id: STATUS_ID, value: undefined });
+
+    sessionShutdown({}, ctx);
+    expect(ctx.statuses.at(-1)).toEqual({ id: STATUS_ID, value: undefined });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test("loads configured shortcuts and toggles payload patching", async () => {

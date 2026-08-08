@@ -86,6 +86,22 @@ Toggle it off the same way:
 /fast
 ```
 
+## Footer status
+
+When Fast mode is enabled, the footer shows its current state:
+
+```text
+[fast]
+```
+
+If Fast mode is enabled for a model this extension does not support, it remains enabled for the session but the footer makes that clear:
+
+```text
+[fast(unsupported)]
+```
+
+The indicator updates when the model changes and disappears when Fast mode is disabled.
+
 ## Default state
 
 Fast mode starts off by default.
@@ -169,6 +185,7 @@ The test mocks the Pi extension API and checks the only things worth checking he
 - default is off
 - `/fast` turns it on
 - `/fast` turns it off
+- the footer reflects supported and unsupported active models
 - only supported GPT-5.4 / GPT-5.5 / GPT-5.6 models get patched
 - keybinding config is loaded
 
