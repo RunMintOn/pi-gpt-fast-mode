@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fastModeExtension, {
@@ -18,6 +18,7 @@ import fastModeExtension, {
   resolveKeybindingsPath,
   resolvePiFilePath,
   resolveSettingsPath,
+  saveDefaultEnabled,
   shouldApplyFastMode,
   withFastServiceTier,
 } from "../src/index.ts";
@@ -136,6 +137,30 @@ test("resolves Pi config file paths from env, XDG, then default", () => {
   );
 });
 
+test("persists the global Fast mode state without dropping other settings", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    const envDir = join(tempDir, "agent");
+    mkdirSync(envDir, { recursive: true });
+    const settingsPath = join(envDir, "settings.json");
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({ theme: "dark", [CONFIG_FIELD]: { enabled: true, custom: "keep" } }),
+      "utf8",
+    );
+
+    saveDefaultEnabled(false, { env: { PI_CODING_AGENT_DIR: envDir }, home: tempDir });
+
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+      theme: "dark",
+      [CONFIG_FIELD]: { enabled: false, custom: "keep" },
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("syncs the themed footer status across model state", async () => {
   const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
 
@@ -235,14 +260,12 @@ test("loads configured shortcuts and toggles payload patching", async () => {
     expect(payloadHook({ payload: { model: TARGET_MODEL } }, ctx)).toBeUndefined();
 
     sessionStart({}, ctx);
-    expect(payloadHook({ payload: { model: TARGET_MODEL, store: false } }, ctx)).toEqual({
-      model: TARGET_MODEL,
-      store: false,
-      service_tier: FAST_SERVICE_TIER,
-    });
+    expect(payloadHook({ payload: { model: TARGET_MODEL, store: false } }, ctx)).toBeUndefined();
 
-    await pi.commands.get("fast")!.handler("", ctx);
-    expect(ctx.notifications.at(-1)?.message).toMatch(/disabled/);
+    const reloadedPi = createMockPi();
+    fastModeExtension(reloadedPi as unknown as Parameters<typeof fastModeExtension>[0]);
+    const reloadedPayloadHook = reloadedPi.handlers.get("before_provider_request")!;
+    expect(reloadedPayloadHook({ payload: { model: TARGET_MODEL, store: false } }, ctx)).toBeUndefined();
 
     await pi.commands.get("fast")!.handler("", ctx);
     expect(ctx.notifications.at(-1)?.message).toMatch(/enabled/);
@@ -253,6 +276,9 @@ test("loads configured shortcuts and toggles payload patching", async () => {
     });
 
     await pi.commands.get("fast")!.handler("", ctx);
+    expect(ctx.notifications.at(-1)?.message).toMatch(/disabled/);
+    expect(payloadHook({ payload: { model: TARGET_MODEL, store: false } }, ctx)).toBeUndefined();
+
     const unsupportedCtx = createCtx({ provider: "anthropic", id: "claude-opus-4-8" });
     await pi.shortcuts.get("ctrl+alt+m")!.handler(unsupportedCtx);
     expect(payloadHook({ payload: { model: "claude-opus-4-8" } }, unsupportedCtx)).toBeUndefined();

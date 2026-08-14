@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const SUPPORTED_MODELS = new Set([
@@ -44,6 +44,12 @@ type PiFileLoadOptions = {
   home?: string;
   exists?: (path: string) => boolean;
   readFile?: ReadTextFile;
+};
+
+type WriteTextFile = (path: string, data: string, encoding: "utf8") => void;
+
+type PiFileSaveOptions = PiFileLoadOptions & {
+  writeFile?: WriteTextFile;
 };
 
 /**
@@ -153,7 +159,7 @@ export function loadShortcuts(options: PiFileLoadOptions = {}): string[] {
 }
 
 /**
- * Read the default Fast mode state from global Pi settings.
+ * Read the persisted global Fast mode state from Pi settings.
  * `{ "pi-gpt-fast-mode": { "enabled": true } }` starts sessions enabled.
  */
 export function loadDefaultEnabled(options: PiFileLoadOptions = {}): boolean {
@@ -163,6 +169,30 @@ export function loadDefaultEnabled(options: PiFileLoadOptions = {}): boolean {
 
   if (!extensionConfig || typeof extensionConfig !== "object" || Array.isArray(extensionConfig)) return false;
   return (extensionConfig as { enabled?: unknown }).enabled === true;
+}
+
+/** Persist the global Fast mode state without changing other Pi settings. */
+export function saveDefaultEnabled(enabled: boolean, options: PiFileSaveOptions = {}): void {
+  const settingsPath = resolveSettingsPath(options);
+  const readFile: ReadTextFile = options.readFile ?? ((path, encoding) => readFileSync(path, encoding));
+  const writeFile: WriteTextFile = options.writeFile ?? ((path, data, encoding) => writeFileSync(path, data, encoding));
+  const parsed = readPiJson(settingsPath, readFile) ?? {};
+  const extensionConfig = parsed[CONFIG_FIELD];
+  const currentExtensionConfig =
+    extensionConfig && typeof extensionConfig === "object" && !Array.isArray(extensionConfig)
+      ? (extensionConfig as PiConfig)
+      : {};
+
+  const nextSettings: PiConfig = {
+    ...parsed,
+    [CONFIG_FIELD]: {
+      ...currentExtensionConfig,
+      enabled,
+    },
+  };
+
+  mkdirSync(dirname(settingsPath), { recursive: true });
+  writeFile(settingsPath, `${JSON.stringify(nextSettings, null, 2)}\n`, "utf8");
 }
 
 function isSupportedModelContext(ctx: unknown): boolean {
@@ -219,7 +249,17 @@ export default function fastModeExtension(pi: ExtensionAPI): void {
   let enabled = loadDefaultEnabled();
 
   async function toggle(ctx: unknown): Promise<void> {
-    enabled = !enabled;
+    const nextEnabled = !enabled;
+
+    try {
+      saveDefaultEnabled(nextEnabled);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      notify(ctx, `Unable to save GPT Fast mode state: ${reason}`, "error");
+      return;
+    }
+
+    enabled = nextEnabled;
     syncStatus(ctx, enabled);
     announceState(ctx, enabled);
   }
