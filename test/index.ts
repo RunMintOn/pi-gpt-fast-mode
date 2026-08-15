@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fastModeExtension, {
@@ -22,6 +23,11 @@ import fastModeExtension, {
   shouldApplyFastMode,
   withFastServiceTier,
 } from "../src/index.ts";
+
+const requireModule = createRequire(import.meta.url);
+const settingsLockfile = requireModule("proper-lockfile") as {
+  lockSync: (path: string, options?: { realpath?: boolean }) => () => void;
+};
 
 type MockCtx = ReturnType<typeof createCtx>;
 
@@ -156,6 +162,58 @@ test("persists the global Fast mode state without dropping other settings", () =
       theme: "dark",
       [CONFIG_FIELD]: { enabled: false, custom: "keep" },
     });
+
+    rmSync(settingsPath);
+    saveDefaultEnabled(true, { env: { PI_CODING_AGENT_DIR: envDir }, home: tempDir });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+      [CONFIG_FIELD]: { enabled: true },
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("refuses to overwrite an invalid settings file", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    const envDir = join(tempDir, "agent");
+    mkdirSync(envDir, { recursive: true });
+    const settingsPath = join(envDir, "settings.json");
+    const invalidSettings = '{"theme":"dark",';
+    writeFileSync(settingsPath, invalidSettings, "utf8");
+
+    expect(() =>
+      saveDefaultEnabled(true, { env: { PI_CODING_AGENT_DIR: envDir }, home: tempDir }),
+    ).toThrow(/Unable to parse settings file/);
+    expect(readFileSync(settingsPath, "utf8")).toBe(invalidSettings);
+    expect(existsSync(`${settingsPath}.lock`)).toBe(false);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("does not overwrite settings while another writer holds the settings lock", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    const envDir = join(tempDir, "agent");
+    mkdirSync(envDir, { recursive: true });
+    const settingsPath = join(envDir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ theme: "dark", [CONFIG_FIELD]: { enabled: true } }), "utf8");
+
+    const releaseLock = settingsLockfile.lockSync(settingsPath, { realpath: false });
+    try {
+      expect(() =>
+        saveDefaultEnabled(false, { env: { PI_CODING_AGENT_DIR: envDir }, home: tempDir }),
+      ).toThrow();
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        theme: "dark",
+        [CONFIG_FIELD]: { enabled: true },
+      });
+    } finally {
+      releaseLock();
+    }
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

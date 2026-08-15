@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+type SettingsLockfile = {
+  lockSync: (path: string, options?: { realpath?: boolean }) => () => void;
+};
+
+const requireModule = createRequire(import.meta.url);
+const settingsLockfile = requireModule("proper-lockfile") as SettingsLockfile;
 
 export const SUPPORTED_MODELS = new Set([
   "openai/gpt-5.4",
@@ -171,28 +180,80 @@ export function loadDefaultEnabled(options: PiFileLoadOptions = {}): boolean {
   return (extensionConfig as { enabled?: unknown }).enabled === true;
 }
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function readSettingsForSave(path: string, readFile: ReadTextFile): PiConfig {
+  let raw: string;
+  try {
+    raw = readFile(path, "utf8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return {};
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Unable to parse settings file ${path}: ${reason}`);
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Settings file ${path} must contain a JSON object.`);
+  }
+
+  return parsed as PiConfig;
+}
+
+function writeFileAtomically(path: string, data: string, writeFile: WriteTextFile): void {
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+
+  try {
+    writeFile(temporaryPath, data, "utf8");
+    renameSync(temporaryPath, path);
+  } finally {
+    try {
+      unlinkSync(temporaryPath);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+}
+
 /** Persist the global Fast mode state without changing other Pi settings. */
 export function saveDefaultEnabled(enabled: boolean, options: PiFileSaveOptions = {}): void {
   const settingsPath = resolveSettingsPath(options);
   const readFile: ReadTextFile = options.readFile ?? ((path, encoding) => readFileSync(path, encoding));
   const writeFile: WriteTextFile = options.writeFile ?? ((path, data, encoding) => writeFileSync(path, data, encoding));
-  const parsed = readPiJson(settingsPath, readFile) ?? {};
-  const extensionConfig = parsed[CONFIG_FIELD];
-  const currentExtensionConfig =
-    extensionConfig && typeof extensionConfig === "object" && !Array.isArray(extensionConfig)
-      ? (extensionConfig as PiConfig)
-      : {};
-
-  const nextSettings: PiConfig = {
-    ...parsed,
-    [CONFIG_FIELD]: {
-      ...currentExtensionConfig,
-      enabled,
-    },
-  };
 
   mkdirSync(dirname(settingsPath), { recursive: true });
-  writeFile(settingsPath, `${JSON.stringify(nextSettings, null, 2)}\n`, "utf8");
+  const releaseLock = settingsLockfile.lockSync(settingsPath, { realpath: false });
+
+  try {
+    const parsed = readSettingsForSave(settingsPath, readFile);
+    const extensionConfig = parsed[CONFIG_FIELD];
+    const currentExtensionConfig =
+      extensionConfig && typeof extensionConfig === "object" && !Array.isArray(extensionConfig)
+        ? (extensionConfig as PiConfig)
+        : {};
+
+    const nextSettings: PiConfig = {
+      ...parsed,
+      [CONFIG_FIELD]: {
+        ...currentExtensionConfig,
+        enabled,
+      },
+    };
+
+    writeFileAtomically(settingsPath, `${JSON.stringify(nextSettings, null, 2)}\n`, writeFile);
+  } finally {
+    releaseLock();
+  }
 }
 
 function isSupportedModelContext(ctx: unknown): boolean {

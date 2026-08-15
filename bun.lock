@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "@tunnckocore/pi-gpt-fast-mode",
+      "dependencies": {
+        "proper-lockfile": "4.1.2",
+      },
       "devDependencies": {
         "@earendil-works/pi-coding-agent": "^0.80.3",
         "@types/bun": "latest",

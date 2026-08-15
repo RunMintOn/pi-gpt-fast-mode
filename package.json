@@ -40,5 +40,8 @@
   },
   "files": [
     "src"
-  ]
+  ],
+  "dependencies": {
+    "proper-lockfile": "4.1.2"
+  }
 }
