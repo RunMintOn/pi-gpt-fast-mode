@@ -1,9 +1,9 @@
 {
   "name": "@tunnckocore/pi-gpt-fast-mode",
   "version": "0.4.0",
-  "description": "A super basic Pi extension that toggles GPT-5.4 / GPT-5.5 / GPT-5.6 Fast mode with /fast (the default 'priority'), nothing else - one file.",
+  "description": "Toggle GPT Fast mode in Pi with /fast and opt in new models with /fast allow.",
   "type": "module",
-  "module": "src/index.ts",
+  "module": "src/pi-gpt-fast-mode.ts",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,12 +15,16 @@
     "gpt-5.4",
     "gpt-5.5",
     "gpt-5.6",
+    "gpt-6",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
     "codex",
     "fast-mode"
   ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./src/pi-gpt-fast-mode.ts"
     ]
   },
   "publishConfig": {
@@ -34,7 +38,7 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^0.80.3",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@types/bun": "latest",
     "typescript": "^6"
   },

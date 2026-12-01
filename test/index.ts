@@ -10,7 +10,6 @@ import fastModeExtension, {
   KEYBINDING_FIELD,
   STATUS_ID,
   RESERVED_SHORTCUTS,
-  SUPPORTED_MODELS,
   TARGET_MODEL,
   TARGET_PROVIDER,
   loadDefaultEnabled,
@@ -22,7 +21,7 @@ import fastModeExtension, {
   saveDefaultEnabled,
   shouldApplyFastMode,
   withFastServiceTier,
-} from "../src/index.ts";
+} from "../src/pi-gpt-fast-mode.ts";
 
 const requireModule = createRequire(import.meta.url);
 const settingsLockfile = requireModule("proper-lockfile") as {
@@ -93,13 +92,12 @@ afterEach(() => {
 });
 
 test("patches only supported GPT payloads", () => {
-  for (const key of SUPPORTED_MODELS) {
-    const [provider, id] = key.split("/");
-    expect(shouldApplyFastMode({ provider, id }, { model: id })).toBe(true);
-  }
-
   expect(shouldApplyFastMode({ provider: "openai", id: "gpt-5.4-nano" }, { model: "gpt-5.4-nano" })).toBe(false);
   expect(shouldApplyFastMode({ provider: "openai", id: "gpt-5.6-mars" }, { model: "gpt-5.6-mars" })).toBe(false);
+  expect(shouldApplyFastMode({ provider: "openai", id: "gpt-6" }, { model: "gpt-6" })).toBe(false);
+  expect(shouldApplyFastMode({ provider: "openai", id: "gpt-6-terra" }, { model: "gpt-6-terra" })).toBe(false);
+  const healthcare = "gpt-6.2-astra-healthcare";
+  expect(shouldApplyFastMode({ provider: "openai", id: healthcare }, { model: healthcare })).toBe(false);
   expect(shouldApplyFastMode({ provider: TARGET_PROVIDER, id: "gpt-5.6-sol" }, { model: TARGET_MODEL })).toBe(false);
   expect(withFastServiceTier({ model: TARGET_MODEL, input: [] })).toEqual({
     model: TARGET_MODEL,
@@ -108,8 +106,129 @@ test("patches only supported GPT payloads", () => {
   });
 });
 
+test.each(["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"])("toggles Fast mode for %s on both OpenAI providers", async (id) => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    process.env.PI_CODING_AGENT_DIR = tempDir;
+    delete process.env.XDG_CONFIG_HOME;
+    const pi = createMockPi();
+    fastModeExtension(pi as unknown as Parameters<typeof fastModeExtension>[0]);
+
+    const payloadHook = pi.handlers.get("before_provider_request")!;
+    const modelSelect = pi.handlers.get("model_select")!;
+    const command = pi.commands.get("fast")!;
+    const payload = { model: id, input: [], store: false };
+    const ctx = createCtx({ provider: "openai", id });
+
+    expect(payloadHook({ payload }, ctx)).toBeUndefined();
+    await command.handler("", ctx);
+
+    for (const provider of ["openai", "openai-codex"]) {
+      ctx.model = { provider, id };
+      modelSelect({}, ctx);
+      expect(ctx.statuses.at(-1)?.value).toBe("<dim>[</dim><warning>fast</warning><dim>]</dim>");
+      expect(payloadHook({ payload }, ctx)).toEqual({ ...payload, service_tier: "priority" });
+      expect(payloadHook({ payload: { model: "gpt-6-sol" } }, ctx)).toBeUndefined();
+    }
+    expect(payload).toEqual({ model: id, input: [], store: false });
+
+    ctx.model = { provider: "other", id };
+    expect(payloadHook({ payload }, ctx)).toBeUndefined();
+
+    await command.handler("", ctx);
+    for (const provider of ["openai", "openai-codex"]) {
+      ctx.model = { provider, id };
+      expect(payloadHook({ payload }, ctx)).toBeUndefined();
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("allows the current GPT model for one provider and remembers it across Pi instances", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+  try {
+    process.env.PI_CODING_AGENT_DIR = tempDir;
+    const settingsPath = join(tempDir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ theme: "dark", [CONFIG_FIELD]: { enabled: false } }), "utf8");
+
+    const pi = createMockPi();
+    fastModeExtension(pi as unknown as Parameters<typeof fastModeExtension>[0]);
+    const command = pi.commands.get("fast")!;
+    const payloadHook = pi.handlers.get("before_provider_request")!;
+    const id = "gpt-6.3-sol";
+    const ctx = createCtx({ provider: "openai", id });
+    const payload = { model: id, input: [] };
+
+    await command.handler("allow", ctx);
+    expect(payloadHook({ payload }, ctx)).toBeUndefined();
+
+    await command.handler("", ctx);
+    expect(ctx.statuses.at(-1)?.value).toBe("<dim>[</dim><warning>fast</warning><dim>]</dim>");
+    expect(payloadHook({ payload }, ctx)).toEqual({ ...payload, service_tier: "priority" });
+    await command.handler("allow", ctx);
+
+    ctx.model = { provider: "other", id };
+    await command.handler("allow", ctx);
+    expect(payloadHook({ payload }, ctx)).toBeUndefined();
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+      theme: "dark",
+      [CONFIG_FIELD]: { enabled: true, allowedModels: ["openai/gpt-6.3-sol"] },
+    });
+
+    const newPi = createMockPi();
+    fastModeExtension(newPi as unknown as Parameters<typeof fastModeExtension>[0]);
+    const request = newPi.handlers.get("before_provider_request")!;
+    ctx.model = { provider: "openai-codex", id };
+    expect(request({ payload }, ctx)).toBeUndefined();
+    ctx.model = { provider: "openai", id };
+    expect(request({ payload }, ctx)).toEqual({ ...payload, service_tier: "priority" });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+for (const reason of ["manual", "threshold", "overflow"]) {
+  for (const outcome of ["success", "failure", "cancelled"]) {
+    test(`skips Fast during ${reason} compaction and restores it after ${outcome}`, () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "pi-gpt-fast-mode-"));
+
+      try {
+        process.env.PI_CODING_AGENT_DIR = tempDir;
+        delete process.env.XDG_CONFIG_HOME;
+        const settingsPath = join(tempDir, "settings.json");
+        const settings = JSON.stringify({ [CONFIG_FIELD]: { enabled: true } });
+        writeFileSync(settingsPath, settings, "utf8");
+        const pi = createMockPi();
+        fastModeExtension(pi as unknown as Parameters<typeof fastModeExtension>[0]);
+        const ctx = createCtx();
+        const payload = { model: TARGET_MODEL, input: [], store: false };
+        const request = () => pi.handlers.get("before_provider_request")!({ payload }, ctx);
+
+        expect(request()).toEqual({ ...payload, service_tier: FAST_SERVICE_TIER });
+        pi.handlers.get("session_before_compact")!({ reason, signal: new AbortController().signal }, ctx);
+        expect(request()).toBeUndefined();
+        expect(request()).toBeUndefined();
+
+        if (outcome === "success") {
+          pi.handlers.get("session_compact")!({ reason }, ctx);
+        } else {
+          pi.handlers.get("session_compact_failed")!({ reason, aborted: outcome === "cancelled" }, ctx);
+        }
+        expect(request()).toEqual({ ...payload, service_tier: FAST_SERVICE_TIER });
+        expect(payload).toEqual({ model: TARGET_MODEL, input: [], store: false });
+        expect(readFileSync(settingsPath, "utf8")).toBe(settings);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
 test("normalizes shortcut settings", () => {
-  expect(normalizeShortcutSetting(undefined)).toEqual([DEFAULT_SHORTCUT]);
+  expect(normalizeShortcutSetting(undefined)).toEqual(["ctrl+alt+f"]);
   expect(normalizeShortcutSetting([DEFAULT_SHORTCUT])).toEqual([DEFAULT_SHORTCUT]);
   expect(normalizeShortcutSetting(` ${DEFAULT_SHORTCUT} `)).toEqual([DEFAULT_SHORTCUT]);
   expect(RESERVED_SHORTCUTS.has("ctrl+m")).toBe(true);

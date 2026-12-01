@@ -1,6 +1,6 @@
 # @tunnckocore/pi-gpt-fast-mode
 
-Fast mode for supported GPT-5.4 / GPT-5.5 / GPT-5.6 models in Pi - one file, easy to review. No ceremony.
+Fast mode for supported GPT models in Pi, including GPT-6.2 Astra and Sol.
 
 This package adds one command:
 
@@ -11,13 +11,15 @@ This package adds one command:
 Run it once and supported GPT requests get `service_tier: "priority"`.
 Run it again and they stop.
 
+Manual `/compact` and automatic compaction requests do not get the Fast service tier from this extension. Fast mode stays enabled for normal conversation and resumes after compaction succeeds, fails, or is cancelled.
+
 Default is off. As it should be.
 
 ## What it actually does
 
 Pi already lets you lower reasoning with things like `:low`. That is not the same thing as Codex CLI Fast mode.
 
-Codex Fast mode is a service tier. This extension patches the provider payload before the request leaves Pi:
+Fast mode is a service tier supported by both the `openai` and `openai-codex` providers. This extension patches the provider payload before the request leaves Pi:
 
 ```json
 {
@@ -25,26 +27,27 @@ Codex Fast mode is a service tier. This extension patches the provider payload b
 }
 ```
 
-It only applies when the active model is one of:
+Built-in support covers the same model IDs on `openai` and `openai-codex`:
 
 ```text
-openai/gpt-5.4
-openai/gpt-5.4-mini
-openai/gpt-5.5
-openai/gpt-5.6
-openai/gpt-5.6-sol
-openai/gpt-5.6-terra
-openai/gpt-5.6-luna
-openai-codex/gpt-5.4
-openai-codex/gpt-5.4-mini
-openai-codex/gpt-5.5
-openai-codex/gpt-5.6
-openai-codex/gpt-5.6-sol
-openai-codex/gpt-5.6-terra
-openai-codex/gpt-5.6-luna
+gpt-5.4
+gpt-5.4-mini
+gpt-5.5
+gpt-5.6
+gpt-5.6-sol
+gpt-5.6-terra
+gpt-5.6-luna
+gpt-6-astra
+gpt-6-sol
+gpt-6-luna
+gpt-6.1-sol
+gpt-6.2-astra
+gpt-6.2-sol
 ```
 
-Other models are left alone. No weird surprise bill multiplier on a random provider.
+The [OpenAI API Fast mode guide](https://developers.openai.com/api/docs/guides/fast-mode) documents both `service_tier: "priority"` and `service_tier: "fast"` as equivalent for supported models. This extension uses `"priority"` for both providers.
+
+Pi 0.99.0 added **Sign in with ChatGPT** under `/login openai`. This uses a ChatGPT subscription OAuth token with the OpenAI Responses endpoint, while `openai-codex` is the legacy subscription provider using the ChatGPT backend. The extension patches requests for both. Pi forwards `service_tier` for the new login flow. A live probe on 2026-09-30 using ChatGPT subscription OAuth credentials and `gpt-6-luna` found the same behavior on both endpoints: `"priority"` was accepted (HTTP 200), but the completed response reported `service_tier: "default"`; `"fast"` was rejected (HTTP 400, `Unsupported service_tier: fast`). This verifies parameter acceptance for that model/account, not successful Fast processing. The API guide's equivalence statement should not be assumed to apply to these subscription flows.
 
 ## Install
 
@@ -74,17 +77,17 @@ pi install npm:@tunnckocore/pi-gpt-fast-mode
 
 ## Use
 
-Inside Pi:
+Run `/fast` inside Pi to toggle Fast mode.
+
+### Allow a new model
+
+Select the GPT model on `openai` or `openai-codex` and run:
 
 ```text
-/fast
+/fast allow
 ```
 
-Toggle it off the same way:
-
-```text
-/fast
-```
+The command saves the current provider and model ID in `pi-gpt-fast-mode.allowedModels` in Pi's global settings. It works offline and requires no API key. Use `/fast` to turn Fast mode on. To undo an entry, remove it from `allowedModels` and reload Pi.
 
 ## Footer status
 
@@ -116,7 +119,7 @@ To start every session with Fast mode on, add this to Pi's global settings file:
 }
 ```
 
-Set `enabled` to `false` or remove the block to start disabled again. The `/fast` command still toggles either way.
+Set `enabled` to `false` to start disabled again. The `/fast` command still toggles either way.
 
 The extension looks for that file in this order:
 
@@ -129,13 +132,13 @@ If `XDG_CONFIG_HOME` is unset, it tries `~/.config` for the XDG paths.
 
 ## Keybinding setting
 
-The default shortcut is `ctrl+alt+m`, which avoids Pi's built-in defaults.
+The default shortcut is `ctrl+alt+f` (F for Fast), leaving `ctrl+alt+m` available for display mode switching.
 
 To change it, add this field to Pi's global keybindings file. The value should be an array:
 
 ```json
 {
-  "pi-gpt-fast-mode": ["ctrl+alt+m"]
+  "pi-gpt-fast-mode": ["ctrl+alt+f"]
 }
 ```
 
@@ -143,7 +146,7 @@ Multiple shortcuts work too:
 
 ```json
 {
-  "pi-gpt-fast-mode": ["ctrl+alt+m", "ctrl+shift+m"]
+  "pi-gpt-fast-mode": ["ctrl+alt+f", "ctrl+alt+shift+f"]
 }
 ```
 
@@ -170,14 +173,18 @@ If `XDG_CONFIG_HOME` is unset, it tries `~/.config` for the XDG paths.
 
 This is a payload patch, not first-class Pi core support.
 
-So yes: it asks Codex for the Fast service tier. But Pi's own pricing display may not perfectly explain the increased usage if the upstream response does not report the tier back clearly.
+It requests the Fast service tier from OpenAI or Codex; the request alone does not confirm which tier the server actually uses. But Pi's own pricing display may not perfectly explain the increased usage if the upstream response does not report the tier back clearly.
 
-The request is the part that matters.
+Fast mode availability varies by model and data residency region. See the [OpenAI API Fast mode guide](https://developers.openai.com/api/docs/guides/fast-mode).
 
 ## Test
 
+Use Bun for development:
+
 ```bash
+bun install --frozen-lockfile
 bun run test
+bun run typecheck
 ```
 
 The test mocks the Pi extension API and checks the only things worth checking here:
@@ -185,8 +192,10 @@ The test mocks the Pi extension API and checks the only things worth checking he
 - default is off
 - `/fast` turns it on
 - `/fast` turns it off
+- manual, threshold, and overflow compaction skip Fast and restore it after success, failure, or cancellation
 - the footer reflects supported and unsupported active models
-- only supported GPT-5.4 / GPT-5.5 / GPT-5.6 models get patched
+- supported models, including GPT-6.2 Astra and Sol, get patched on both OpenAI providers only while Fast mode is enabled
+- `/fast allow` saves support for the selected provider and model across sessions
 - keybinding config is loaded
 
 No fake testing theater. Just enough net under the wire.
